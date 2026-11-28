@@ -498,10 +498,15 @@ function boot() {
 
   function applyFieldPick(el: Element, itemEl: Element | null, onListNow: boolean) {
     const value = extraction === "html" ? (el as HTMLElement).innerHTML : clean(el.textContent || "");
+    const picked = strategy(el, itemEl ? "item" : "document", itemEl);
+    // Detail-page only: list-scoped selectors are run with the browser's own querySelector during
+    // discovery, which doesn't understand the Playwright-only :has-text() used here.
+    const byLabel = onListNow ? null : labeledRowSelector(el);
+    if (byLabel) { picked.primary = byLabel; picked.fallback = []; }
     const f: RecipeField = {
       id: uuid(), targetTable, targetColumn, source: "dom", extraction,
       attribute: null,
-      selector: strategy(el, itemEl ? "item" : "document", itemEl), sampleValue: value,
+      selector: picked, sampleValue: value,
       clickBeforeExtract: pendingClickSelector,
       scope: onListNow ? "list" : "detail"
     };
@@ -674,6 +679,21 @@ function selectorFor(el: Element, stop?: Element|null, generalizeTarget = false)
     isTarget = false; cur = cur.parentElement;
   }
   return parts.join(" > ");
+}
+// "Label: value" lists (li/tr rows such as "Mã sản phẩm:", "Lượt xem:", "Giá:") often drop a whole row when
+// a record has no value for it, so a positional selector (li:nth-child(2)) silently reads the neighbouring
+// row on those pages. Anchor the row by its label text instead; returns null when `el` isn't in such a list.
+function labeledRowSelector(el: Element): string | null {
+  const row = el.closest("li, tr"); const list = row?.parentElement;
+  if (!row || !list || row === el) return null;
+  const label = row.firstElementChild; if (!label || label.contains(el)) return null;
+  const text = clean(label.textContent || "");
+  if (text.length < 2 || text.length > 40 || !(/^(LABEL|TH|DT)$/.test(label.tagName) || /[:：]$/.test(text))) return null;
+  const rows = [...list.children].filter(x => x.tagName === row.tagName);
+  const same = rows.filter(x => clean(x.firstElementChild?.textContent || "").toLowerCase().includes(text.toLowerCase()));
+  if (rows.length < 2 || same.length !== 1) return null;
+  const rowSel = `${row.tagName.toLowerCase()}:has(> ${label.tagName.toLowerCase()}:has-text("${text.replace(/["\\]/g, "\\$&")}"))`;
+  return `${selectorFor(list)} > ${rowSel} > ${selectorFor(el, row)}`;
 }
 function xpathFor(el: Element) {
   const parts: string[] = []; let cur: Element|null = el;
